@@ -881,12 +881,14 @@ maintenance hold does not stand at the ping ("The unit record at the ping").
 **Phone masking is built but not yet installed on the server.** Once installed,
 the reporter will mask IBKR account numbers on ntfy and Pushover, including
 numbers immediately after an escape such as `\n` in a quoted order ID.
-Inside longer words it masks paper IDs (`DU` followed by four or more digits,
-or `DU` or `DF` followed by five or more uppercase letters or digits including
-at least one digit; everything from the `DU` or `DF` to the end of the run of
-capitals and digits is masked), live IDs (`U` followed by
-seven or more digits, with the whole digit run masked) and any account number
-known from this run's journal.
+It also masks a number after a quoted literal backslash, so
+`bad\\u0007` becomes `bad\\[redacted]`.
+It checks account shapes without regard to ASCII case, even inside delivery
+IDs and even when the journal names another account or was never read.
+This includes live IDs (`U` and at least four digits), paper IDs (`DU` and
+at least four digits, or `DU` or `DF` and at least five letters or digits
+including a digit) and one or two letters followed by five to nine digits.
+Overlapping matches can hide surrounding letters too.
 It replaces any key containing a detected number with `[redacted]`. It may
 also hide surrounding text when keys overlap or an escape sits beside a
 redaction. For a repeating alert,
@@ -1067,8 +1069,9 @@ and errors, and the operator tool's
 replace JSON `account_id` values with `<account>`. Elsewhere they keep the
 last two characters of a recognised account number, as in `<account …01>`.
 Upper-case account shapes match both whole words and IDs inside longer
-words. Lower- and mixed-case matches start with `du` or `df` followed by a
-digit, or `u` followed by at least seven digits. The mask checks word
+words. Lower- and mixed-case matches start with a paper prefix (`du` or
+`df`, with letters allowed before the first digit) or `u` followed by at
+least seven digits. The mask checks word
 starts, including after a literal backslash or an escape. A malformed
 escape can hide the whole run even when text follows a lower-case live
 number. Check file names before sharing output. The mask preserves valid
