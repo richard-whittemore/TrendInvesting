@@ -1887,6 +1887,15 @@ class ReadOnceTests(ReadOnceHarness):
         self.assertNotIn("put it back from a backup", status["reason"])
         self.assert_costs_need_approval_day()
 
+    def test_a_costs_read_error_with_coverage_already_absent_keeps_the_original_reason(self):
+        self.costs_ledger.write_bytes(b"\xff\xfe\n")
+        with unittest.mock.patch.object(flex.os, "unlink", wraps=os.unlink) as unlink:
+            status = self.assert_costs_set_aside(fixture("statement.xml"), "UTF-8")
+        self.assertNotIn(unittest.mock.call(str(self.costs_ledger) + flex.COVERAGE_SUFFIX), unlink.call_args_list)
+        self.assertNotIn("could not durably remove stale coverage", status["reason"])
+        self.assertNotIn("coverage removed", status["reason"])
+        self.assertNotIn("coverage kept", status["reason"])
+
     def test_missing_coverage_after_a_successful_read_is_a_removal_failure(self):
         path = str(self.costs_ledger) + flex.COVERAGE_SUFFIX
         with self.assertRaises(flex.StatementRefused) as caught:
@@ -4121,6 +4130,24 @@ class DividendTests(ReadOnceHarness):
         self.assertEqual(ledger.read_bytes(), records)
         self.assertEqual(self.coverage_bytes(ledger), coverage)
 
+    def test_an_approval_with_no_new_york_day_removes_coverage_when_the_ledger_cannot_be_read(self):
+        # An approval read_chain accepts but whose New York day is before the
+        # first representable date cannot show a bound earlier than it, so the
+        # coverage is removed as with no early hold (ADR 0019, "Note (2027-01-01):
+        # a discarded cost or dividend batch holds coverage back"), never a crash.
+        costs, _ = self.seed_early_holds()
+        coverage_path = str(costs) + flex.COVERAGE_SUFFIX
+
+        def unreadable(_path):
+            raise OSError("read failed")
+
+        earliest = datetime(1, 1, 1, 1, 0, tzinfo=timezone.utc)
+        with self.assertRaises(flex.StatementRefused) as refused:
+            flex._read_ledger_and_coverage(unreadable, str(costs), coverage_path, earliest)
+        self.assertIn("coverage removed", str(refused.exception))
+        self.assertNotIn("coverage kept", str(refused.exception))
+        self.assertFalse(Path(coverage_path).exists())
+
     def test_unreadable_ledgers_keep_a_hold_before_the_approval_day(self):
         kept = self.engine_files()
         costs = self.dir / flex.COSTS_NAME
@@ -4308,7 +4335,7 @@ class DividendTests(ReadOnceHarness):
             self.assertFalse(ledger.exists())
             self.assertEqual(self.coverage(ledger)["covered_to"], "20270114")
 
-    def test_a_costs_read_error_with_coverage_already_absent_keeps_the_original_reason(self):
+    def test_an_unreadable_ledger_with_coverage_already_absent_keeps_the_original_reason(self):
         kept = self.engine_files()
         for ledger in (self.dir / flex.COSTS_NAME, self.dividends_file):
             with self.subTest(ledger=ledger.name):

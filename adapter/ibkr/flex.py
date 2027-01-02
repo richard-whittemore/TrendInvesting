@@ -2093,7 +2093,13 @@ def _read_ledger_and_coverage(read_ledger, ledger_path, coverage_path, approved_
         if coverage is None:
             raise
         reread = _flex_day(coverage["covered_to"]) + timedelta(days=1)
-        if reread < approved_at.astimezone(NEW_YORK).date():
+        try:
+            approval_day = approved_at.astimezone(NEW_YORK).date()
+        except OverflowError:
+            # No New York day to compare with: nothing shows the bound is
+            # earlier, so it is removed as any other (fail closed, AGENTS.md).
+            approval_day = None
+        if approval_day is not None and reread < approval_day:
             raise StatementRefused(
                 "{} (coverage kept: the next reading must reach back to {}, before the first run's approval day)"
                 .format(refused, _day_text(reread))) from refused
