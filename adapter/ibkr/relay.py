@@ -664,7 +664,12 @@ class EarlierRunInput(Exception):
 
 
 class OutboxInvalid(ValueError):
-    """The outbox file is not as the adapter writes it; the adapter stops before sending anything."""
+    """The outbox file is not as the adapter writes it; the adapter stops before sending anything.
+
+    At the strike's locked read, resolve --run-ended includes settlement
+    progress in the message and attaches set_aside notices for the owner
+    (docs/manual/redelivery.md, "Who runs the commands").
+    """
 
 
 class FileNotEncodable(ValueError):
@@ -1031,7 +1036,7 @@ class Outbox:
         """
         self.strike_all([input_id])
 
-    def strike_all(self, input_ids):
+    def strike_all(self, input_ids, check=None):
         """Remove the entries for every one of input_ids in one write: all of them or none.
 
         Each kept entry is copied as the file holds it (load_texts), never
@@ -1041,11 +1046,23 @@ class Outbox:
         """
         gone = set(input_ids)
         with self._locked():
-            self._strike_locked(gone)
+            self._strike_locked(gone, check=check)
 
-    def _strike_locked(self, gone):
-        """Strike the IDs in gone while the caller holds this outbox's exclusive lock."""
-        texts = self.load_texts()
+    def _strike_locked(self, gone, check=None):
+        """Strike the IDs in gone while the caller holds this outbox's exclusive lock.
+
+        Give the owner check the entire snapshot or its read error before
+        filtering. A write failure can follow replacement and must never
+        be reported as an unperformed strike (docs/manual/redelivery.md).
+        """
+        try:
+            texts = self.load_texts()
+        except (ValueError, RecursionError) as err:
+            if check is not None:
+                check(None, error=err)
+            raise
+        if check is not None:
+            check(texts)
         kept = [t for e, t in texts if e["id"] not in gone]
         if len(kept) != len(texts):
             self._write_text("[" + ",".join(kept) + "]", self.path)
@@ -1057,16 +1074,31 @@ class Outbox:
                 data = f.read()
         except FileNotFoundError:
             return []
+        except OSError as err:
+            raise ResolveRefused(
+                f"Cannot read {self.set_aside_path}: {err.strerror}. This command changed nothing. "
+                "Keep the adapter stopped and the files intact.") from err
         try:
             text = data.decode("utf-8")
             entries = _strict_loads(text)
+            if not isinstance(entries, list) or not all(isinstance(e, dict) for e in entries):
+                raise OutboxInvalid("{} is not a list of entries set aside".format(self.set_aside_path))
+            for number, entry in enumerate(entries, 1):
+                if _json_fault(entry, _JSON_DEPTH):
+                    raise OutboxInvalid(
+                        f"{self.set_aside_path} element {number} nests values more than {_JSON_DEPTH} levels deep: "
+                        "it is not as the adapter sets an entry aside; nothing was set aside")
+            return _element_texts(text)
+        except OutboxInvalid:
+            raise
+        except RecursionError as err:
+            raise OutboxInvalid(
+                f"{self.set_aside_path} cannot be read as JSON: it is nested too deeply to read; "
+                "nothing was set aside") from err
         except _StatedTwice as err:
             raise OutboxInvalid(_stated_twice(self.set_aside_path, err)) from None
         except ValueError as err:
             raise OutboxInvalid("{} is not JSON: {}".format(self.set_aside_path, err)) from None
-        if not isinstance(entries, list) or not all(isinstance(e, dict) for e in entries):
-            raise OutboxInvalid("{} is not a list of entries set aside".format(self.set_aside_path))
-        return _element_texts(text)
 
     def set_aside(self, texts):
         """Copy each entry's own text (load_texts) into the set-aside file behind those already there, each once.
@@ -3456,8 +3488,10 @@ def resolve_run_ended(pending, input_id, reason, engine_log_path, today=None, se
     If the pending file has changed at the check before recording, the command also refuses
     without changing anything. Failure to lock for set-aside refuses
     before a new settlement. Failure to lock for the strike raises
-    OutboxLockError with the set-aside notices. The settlement and
-    copies stand, the entries remain queued and the input still waits.
+    OutboxLockError with the set-aside notices. Invalid JSON or excessive
+    nesting at the strike's locked reread raises OutboxInvalid with the
+    same notices. In both cases the settlement and copies stand, the
+    entries remain queued and the input still waits.
     After investigation only a non-report may be retried as above.
     A failed check just before removal raises
     SettledNotCleared with the set-aside texts. The settlement stays
@@ -3760,13 +3794,15 @@ def resolve_run_ended(pending, input_id, reason, engine_log_path, today=None, se
         # docs/manual/redelivery.md, "Who runs the commands"). Only a regular
         # file is read: a link, dangling or not, a FIFO or a folder is refused
         # before any open, so none reads as absent or blocks the command.
-        if _owner_stat(outbox.set_aside_path) is not None:
+        # When copying, set_aside does this read under the outbox lock
+        # before deciding whether there is anything to add.
+        if _owner_stat(outbox.set_aside_path) is not None and not malformed:
             try:
                 _owner_read(outbox.set_aside_texts, outbox.set_aside_path)
-            except OSError as err:
-                raise ResolveRefused(
-                    f"Cannot read {outbox.set_aside_path}: {err.strerror}. This command changed nothing. "
-                    "Keep the adapter stopped and the files intact.") from err
+            except OutboxInvalid as err:
+                raise OutboxInvalid(
+                    f"{err}. This command changed no settlement evidence. Stop for a person: leave the adapter "
+                    "stopped and keep the files as they are (docs/manual/redelivery.md).") from err
         # A settlement is read at every later start (settled_orders), so a
         # report this build cannot read is never written into one (fail
         # closed, AGENTS.md).
@@ -3820,16 +3856,52 @@ def resolve_run_ended(pending, input_id, reason, engine_log_path, today=None, se
         if malformed:
             try:
                 outbox.set_aside(malformed_texts)
+            except OutboxInvalid as err:
+                raise OutboxInvalid(
+                    f"{err}. This command changed no settlement evidence: it set nothing aside, recorded nothing "
+                    f"and struck nothing, and the pending input remains in {pending.path}. Any settlement already "
+                    f"in {pending.run_ended_path} and any copy already in {outbox.set_aside_path} stand. Stop for "
+                    "a person: leave the adapter stopped and keep the files as they are (docs/manual/redelivery.md)."
+                ) from err
             except OutboxLockError as err:
                 raise ResolveRefused(f"{err} Cannot set aside entries. This command changed nothing.") from err
         if settlement is not None:
             pending.record_run_ended(settlement, text=text)
+
+        def check_strike(snapshot, *, error=None):
+            """Refuse an unreadable or over-depth snapshot before striking even one entry (docs/manual/redelivery.md)."""
+            if error is None:
+                for number, (entry, _) in enumerate(snapshot, 1):
+                    if _json_fault(entry, _JSON_DEPTH):
+                        reason = (f"{outbox.path} element {number} of the strike's locked reread nests values more "
+                                  f"than {_JSON_DEPTH} levels deep: it is not as the adapter records an entry")
+                        break
+                else:
+                    return
+            elif isinstance(error, OutboxInvalid):
+                reason = str(error)
+            else:
+                reason = f"{outbox.path} cannot be read as JSON at the strike's locked reread: {error}"
+            if settlement is None:
+                progress = (f"The settlement already recorded in {pending.run_ended_path} stands. "
+                            "No new settlement line was recorded.")
+            else:
+                progress = f"This command recorded the settlement in {pending.run_ended_path}."
+            if named or unnamed:
+                progress += " The settlement names each entry listed below."
+            refusal = OutboxInvalid(
+                f"{reason}. {progress} The strike did not run: every entry queued in {outbox.path} remains queued, "
+                f"and the pending input remains in {pending.path}. Stop for a person: leave the adapter stopped "
+                "and keep the files as they are (docs/manual/redelivery.md).")
+            refusal.set_aside = named + unnamed
+            raise refusal from error
+
         # Recorded first, so a stop before the strike still keeps every
         # entry it names from the fresh run (the loop strikes what a
         # settlement names); struck in one write, so an entry no JSON writer
         # of the adapter writes is never written again.
         try:
-            outbox.strike_all([input_id] + unstruck + [e["id"] for e in behind + malformed])
+            outbox.strike_all([input_id] + unstruck + [e["id"] for e in behind + malformed], check=check_strike)
         except OutboxLockError as err:
             err.progress = (f"The settlement in {pending.run_ended_path} stands. The strike did not run. "
                             f"Queued entries remain queued and the pending input remains in {pending.path}.")
@@ -5136,8 +5208,9 @@ def _finite_copy_numbers(entry):
 
 
 # The deepest nesting of objects and arrays resolve --run-ended judges in a
-# pending input, a queued outbox entry or a quoted set-aside text, the top
-# level counted as 1, as the market-data recorder bounds its rows
+# pending input, each outbox entry (including the strike's locked reread)
+# and each set-aside entry (on file or quoted in a settlement). The top
+# level counts as 1, as the market-data recorder bounds its rows
 # (adapter/marketdata/record.py, STREAM_DEPTH). A saved .run-ended line
 # holds the input at level 2 and each struck entry at level 3, so it is
 # allowed two more. A fixed cap, not the interpreter's recursion limit,
@@ -5615,13 +5688,17 @@ def main(argv=None, today=None):
                 raise ResolveRefused("--run-ended needs --journal, the durable log of the engine run now running, to "
                                      "tell an earlier run's input from that run's")
 
-            def show_set_aside(texts):
+            def show_set_aside(texts, file=None):
                 for text in texts:
-                    _say(_set_aside_notice(text, pending.path + OUTBOX_SUFFIX + SET_ASIDE_SUFFIX))
+                    _say(_set_aside_notice(text, pending.path + OUTBOX_SUFFIX + SET_ASIDE_SUFFIX), file=file)
 
             try:
                 aside = resolve_run_ended(pending, args.client_order_id, args.reason, args.journal, today=today,
                                           set_aside_malformed=args.set_aside_malformed)
+            except OutboxInvalid as err:
+                _say(f"refused: {err}", file=sys.stderr)
+                show_set_aside(getattr(err, "set_aside", ()), file=sys.stderr)
+                return 1
             except SettledNotCleared as err:
                 show_set_aside(err.set_aside)
                 raise

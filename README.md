@@ -533,12 +533,15 @@ Each row has its own file under [`docs/manual/built/`](docs/manual/built/).
   quoted set-aside text, and 66 levels for a saved `.run-ended` line.
   It also refuses if that initial read fails or it cannot format a
   set-aside notice, encode it as UTF-8 or encode the masked notice for
-  both standard output and standard error. The depth check excludes the
-  locked reread when striking entries and the existing `.outbox.set-aside`
-  file. While an input is pending, `resolve --run-ended` refuses without
-  changing anything if it cannot read an existing `.outbox.set-aside` file,
-  or if that path is not a regular file (a link, dangling or not, a FIFO
-  or a folder).
+  both standard output and standard error. With an input pending, it
+  refuses before changing settlement evidence if `.outbox.set-aside`
+  is unreadable, holds an entry deeper than 64 levels or is a link
+  (even dangling), FIFO or folder. Earlier settlements and copies stand.
+  It checks the same 64-level limit on every outbox entry again under
+  lock before removal. If that read fails or exceeds the limit, the
+  settlement and copies stand, every entry stays queued and the pending
+  input remains. Leave the adapter stopped and preserve the files for
+  investigation. Never retry an interrupted status report or fill.
   The run record must give a nonempty run ID without leading
   or trailing whitespace and a bare log file name. If the waiting input's
   record names a log the command inspects, the run IDs must match.

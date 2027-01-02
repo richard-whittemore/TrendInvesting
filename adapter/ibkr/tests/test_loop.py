@@ -4855,20 +4855,29 @@ class LoopTests(unittest.TestCase):
 
     def test_resolve_run_ended_keeps_the_settlement_if_a_repeat_prevents_the_final_strike(self):
         second = self.left_waiting_by_the_first_run("session:1", commits=True)
+        self.assert_repeat_at_strike(second, [])
+
+    def test_resolve_run_ended_reports_the_set_aside_entry_if_a_repeat_prevents_the_final_strike(self):
+        second, _ = self.damaged_retirement_left_by_the_first_run(lambda e: e.update(schema_version=True))
+        _, (_, notice) = Outbox(self.pending + OUTBOX_SUFFIX).load_texts()
+        self.assert_repeat_at_strike(second, [notice])
+
+    def assert_repeat_at_strike(self, second, notices):
+        from test_relay_owner_links import assert_settlement_kept_strike_refused
+
         pending, outbox = PendingInput(self.pending), Outbox(self.pending + OUTBOX_SUFFIX)
         strike = Outbox.strike_all
         before = {}
 
-        def damage_then_strike(queue, ids):
+        def damage_then_strike(queue, ids, **kwargs):
             self.repeat_saved_id(queue.path)
             before.update(saved_evidence(pending, outbox))
-            return strike(queue, ids)
+            return strike(queue, ids, **kwargs)
 
-        error = io.StringIO()
-        with mock.patch.object(Outbox, "strike_all", damage_then_strike), contextlib.redirect_stderr(error):
-            self.assertEqual(relay_main(self.set_aside_args(second)), 1)
-        self.assertIn(f'refused: {outbox.path} states the field "id" twice', error.getvalue())
-        self.assertEqual([s["input"]["id"] for s in pending.run_ended()], ["session:1"])
+        with mock.patch.object(Outbox, "strike_all", damage_then_strike):
+            assert_settlement_kept_strike_refused(
+                self, self.set_aside_args(second), f'{outbox.path} states the field "id" twice in one object',
+                new_settlement=True, notices=notices, writes=[int(bool(notices)), 1, 1, 0])
         self.assertEqual(pending.load()["id"], "session:1")
         self.assertEqual(saved_evidence(pending, outbox), before)
 
