@@ -508,7 +508,14 @@ Each row has its own file under [`docs/manual/built/`](docs/manual/built/).
   pending input whose `type` is not a string, a run record
   (`PENDING_FILE.run`) that is not a regular file (a link, dangling or
   not, a FIFO or a folder), and a settlement too deeply nested to write or
-  read back. The run record must give a nonempty run ID without leading
+  read back. Before writing, the command checks a depth limit of 64 levels
+  for the pending input, each entry from the initial outbox read and each
+  quoted set-aside text, and 66 levels for a saved `.run-ended` line.
+  It also refuses if that initial read fails or it cannot format a
+  set-aside notice, encode it as UTF-8 or encode the masked notice for
+  both standard output and standard error. These checks exclude the
+  locked reread when striking entries and the existing `.outbox.set-aside`
+  file. The run record must give a nonempty run ID without leading
   or trailing whitespace and a bare log file name. Only a missing pending file
   counts as an input already cleared. The line it appends is the one it
   encoded before setting anything aside.
@@ -1030,10 +1037,14 @@ words. Lower- and mixed-case matches start with `du` or `df` followed by a
 digit, or `u` followed by at least seven digits. The mask checks word
 starts, including after a literal backslash or an escape. A malformed
 escape can hide the whole run even when text follows a lower-case live
-number. Check file names before sharing output. The mask preserves inbox
-timestamps, labelled `sha256:` digests and the fingerprint of a dirty build
-stamped from a hex commit or a `vMAJOR.MINOR.PATCH` release tag, in
-recognised contexts; a delivery key keeps its value only with a real UTC time. Ambiguous backslashes can still cause masking.
+number. Check file names before sharing output. The mask preserves valid
+inbox timestamps even after a backslash. After `build ` it keeps 40 hex
+digits, or 7–11 only if the upper-case value has no account shape.
+In recognised contexts it keeps labelled `sha256:` digests, full commits in
+Boost and Momentum strategy versions, and the fingerprint of a dirty build
+stamped from a hex commit or a `vMAJOR.MINOR.PATCH` release tag. A first-run
+approval hash or delivery key needs a real UTC start time. Ambiguous
+backslashes can still cause masking.
 The inbox files, private refusal notes and durable log retain full identifiers.
 
 Keep real account IDs, credentials and market data out of this repository.
