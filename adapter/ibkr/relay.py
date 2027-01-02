@@ -938,6 +938,14 @@ def _open_owner_record(path, flags):
     return os.open(path, flags | os.O_NOFOLLOW | os.O_NONBLOCK)
 
 
+def _same_inspected_file(inspected, opened):
+    """An inode can be reused. The set-aside file must stay unchanged until read (docs/manual/redelivery.md)."""
+    return (os.path.samestat(inspected, opened)
+            and inspected.st_size == opened.st_size
+            and inspected.st_mtime_ns == opened.st_mtime_ns
+            and inspected.st_ctime_ns == opened.st_ctime_ns)
+
+
 class Outbox:
     """The inputs recorded for the engine and not yet struck off, oldest first, in a JSON file rewritten atomically.
 
@@ -1067,7 +1075,7 @@ class Outbox:
         """
         try:
             texts = self.load_texts()
-        except (ValueError, RecursionError) as err:
+        except (OSError, ValueError, RecursionError) as err:
             if check is not None:
                 check(None, error=err)
             raise
@@ -1092,7 +1100,7 @@ class Outbox:
         try:
             with open(self.set_aside_path, "rb", opener=_open_owner_record) as f:
                 opened = os.fstat(f.fileno())
-                if inspected is None or not os.path.samestat(inspected, opened) or not stat.S_ISREG(opened.st_mode):
+                if inspected is None or not stat.S_ISREG(opened.st_mode) or not _same_inspected_file(inspected, opened):
                     raise ResolveRefused(
                         f"The set-aside file {self.set_aside_path} changed. This command changed nothing. "
                         "Keep the adapter stopped and the files intact.")
@@ -3952,11 +3960,11 @@ def resolve_run_ended(pending, input_id, reason, engine_log_path, today=None, se
                 "input {} is settled (recorded in {}, its outbox entries struck) but the pending file {} changed "
                 "or could not be read before removal, so it is left in place: check it against the engine's logs "
                 "and the adapter's folder before starting".format(input_id, pending.run_ended_path, pending.path),
-                named + unnamed) from err
+                strike_notices) from err
         pending.clear()
         # Every entry this input's settlements set aside, so a rerun after a
         # stop past the strike still tells the owner of each.
-        return named + unnamed
+        return strike_notices
 
 
 def settle_ended_run(pending, engine_log_path, by, reason, now=None):

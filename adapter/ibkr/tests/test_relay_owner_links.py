@@ -1493,6 +1493,24 @@ class RunEndedPendingReadTests(unittest.TestCase):
                 _, args = self.site()
                 self.strike_refusal(args, fault=fault)
 
+    def test_run_ended_reports_the_settlement_if_the_locked_reread_raises_oserror(self):
+        path, args = self.site()
+        box = relay.Outbox(path + relay.OUTBOX_SUFFIX)
+        (_, _), (_, notice) = box.load_texts()
+        queued = Path(box.path).read_bytes()
+        strike = relay.Outbox._strike_locked
+        error = OSError(errno.EIO, "I/O error")
+
+        def fail_read(outbox, gone, **options):
+            with mock.patch.object(outbox, "load_texts", side_effect=error):
+                return strike(outbox, gone, **options)
+
+        with mock.patch.object(relay.Outbox, "_strike_locked", fail_read):
+            reason = f"{box.path} cannot be read as JSON at the strike's locked reread: {error}"
+            assert_settlement_kept_strike_refused(self, args, reason, new_settlement=True, notices=[notice],
+                                                  writes=[1, 1, 1, 0])
+        self.assertEqual(Path(box.path).read_bytes(), queued)
+
     def test_run_ended_retry_keeps_the_settlement_if_only_its_strike_reads_a_deep_outbox(self):
         for fault in (None, "loads"):
             with self.subTest(fault=fault):
@@ -1535,6 +1553,30 @@ class RunEndedPendingReadTests(unittest.TestCase):
                 for text, notice in zip((first, second), notices):
                     self.assertIn(relay.mask_account_numbers(text), notice)
                     self.assertIn("<account>", notice)
+
+    def test_run_ended_retry_prints_each_notice_once_after_the_strike(self):
+        strike = relay.Outbox.strike_all
+        for changed in (False, True):
+            with self.subTest(pending_changed=changed):
+                path, args = self.site()
+                self.stop_before_strike(path)
+                pending = self.settled_line(path, lambda line: line["set_aside"].append(line["set_aside"][0]))
+                notice = pending.run_ended()[0]["set_aside"][0]
+
+                def strike_then_change(box, ids, **options):
+                    strike(box, ids, **options)
+                    if changed:
+                        Path(path).write_bytes(b"{}")
+
+                out, err = io.StringIO(), io.StringIO()
+                with mock.patch.object(relay.Outbox, "strike_all", strike_then_change), \
+                        contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                    code = relay.main(args, today=test_loop.SESSION)
+                self.assertEqual(code, 1 if changed else 0, err.getvalue())
+                self.assertEqual(Path(path).exists(), changed)
+                if changed:
+                    self.assertIn("input session:1 is settled", err.getvalue())
+                self.assertEqual(out.getvalue().count(relay.mask_account_numbers(notice)), 1)
 
     def test_run_ended_strike_refusal_escapes_the_retirement_id_and_entry_on_one_line(self):
         path, args = self.site()
@@ -1586,7 +1628,7 @@ class RunEndedPendingReadTests(unittest.TestCase):
         self.assertEqual(record.read_bytes(), before)
         self.assertEqual(relay.Outbox(path + relay.OUTBOX_SUFFIX).load(), [])
 
-    def check_set_aside_change(self, *, replace):
+    def check_set_aside_change(self, change):
         path, _ = self.site()
         pending = relay.PendingInput(path)
         box = relay.Outbox(path + relay.OUTBOX_SUFFIX)
@@ -1599,12 +1641,17 @@ class RunEndedPendingReadTests(unittest.TestCase):
         def inspect_then_change(name, **options):
             found = inspect(name, **options)
             if name == str(side):
-                if replace:
+                if change == "replace":
                     other = side.with_name("replacement")
                     other.write_bytes(b"[]")
                     other.replace(side)
                     before[side.name] = b"[]"
+                elif change == "rewrite":
+                    side.write_bytes(b"[]")
+                    self.assertTrue(os.path.samestat(found, side.stat()))
+                    before[side.name] = b"[]"
                 else:
+                    self.assertEqual(change, "remove")
                     side.unlink()
                     del before[side.name]
             return found
@@ -1655,10 +1702,13 @@ class RunEndedPendingReadTests(unittest.TestCase):
                 self.assertFalse(Path(pending.run_ended_path).exists())
 
     def test_run_ended_refuses_if_the_inspected_set_aside_file_vanishes(self):
-        self.check_set_aside_change(replace=False)
+        self.check_set_aside_change("remove")
 
     def test_run_ended_refuses_if_the_inspected_set_aside_file_is_replaced(self):
-        self.check_set_aside_change(replace=True)
+        self.check_set_aside_change("replace")
+
+    def test_run_ended_refuses_if_the_set_aside_file_changes_on_the_same_inode(self):
+        self.check_set_aside_change("rewrite")
 
     def test_run_ended_refuses_a_deep_entry_in_the_existing_set_aside_file(self):
         for retry in (False, True):
