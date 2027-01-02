@@ -110,6 +110,13 @@ var (
 	// a first run's start to the second before its payload hash (ADR 0027).
 	deliveryKey      = regexp.MustCompile(`(?:^|[^A-Za-z0-9])incomplete-read:[a-z][a-z0-9-]{0,31}:(` + dateTime + `(?:\.\d{1,6})?Z):delivery:$`)
 	firstRunApproval = regexp.MustCompile(`(?:^|[^A-Za-z0-9])operator-run-approved:first-run:(` + dateTime + `Z):$`)
+	// unitFailedPrefix is the start of a failed unit's alert key up to its
+	// invocation ID: "unit-failed:", a trading unit's name ("ti-", lower-case
+	// letters, digits, "@", "." and "-", then ".service") and "/"
+	// (internal/report.UnitFailedKey). The name is at most 96 bytes, so the
+	// whole prefix fits inside the 128-byte window and "^" can never match
+	// where the window was cut.
+	unitFailedPrefix = regexp.MustCompile(`(?:^|[^A-Za-z0-9])unit-failed:ti-[a-z0-9@.-]{1,96}\.service/$`)
 )
 
 // isInboxTime accepts only real UTC timestamps in the fixed-width layout
@@ -483,7 +490,7 @@ func accountSpans(text string, accounts []string, extra ...string) []int {
 	if ends != nil {
 		recordAccountsBesideSpans(text, ends, record)
 	}
-	foldedPhoneAccounts(upperText, record)
+	foldedPhoneAccounts(text, upperText, record)
 	recordAliases()
 	return ends
 }
@@ -491,13 +498,30 @@ func accountSpans(text string, accounts []string, extra ...string) []int {
 // foldedPhoneAccounts checks every account shape, even in escapes and
 // digests (ADR 0028, alerts-and-dashboard.md, "Account numbers on the phone").
 // The caller folds ASCII only so the offsets still index the original text.
-func foldedPhoneAccounts(upper string, record func(int, int)) {
+// The one word it skips is the invocation ID of a failed unit's alert key
+// (unitFailedInvocation); the exact upper-case passes and the configured
+// accounts still read it (fail closed).
+func foldedPhoneAccounts(text, upper string, record func(int, int)) {
 	for _, loc := range accountWord.FindAllStringIndex(upper, -1) {
 		word := upper[loc[0]:loc[1]]
-		if strings.ContainsAny(word, "0123456789") {
+		if strings.ContainsAny(word, "0123456789") && !unitFailedInvocation(text[:loc[0]], text[loc[0]:loc[1]]) {
 			accountsInWord(word, loc[0], record)
 		}
 	}
+}
+
+// unitFailedInvocation recognises systemd's invocation ID in a failed unit's
+// alert key: exactly 32 lower-case hex digits, a whole word, right after
+// unitFailedPrefix. systemd draws it at random, so its folded reading often
+// holds an account shape though it is no account data; the reporter accepts
+// only that shape for the key (docs/manual/alerts-and-dashboard.md,
+// "Account numbers on the phone"). Any other length, an upper-case digit or
+// another prefix leaves the word masked (fail closed).
+func unitFailedInvocation(before, word string) bool {
+	if len(word) != 32 || !lowerHex.MatchString(word) {
+		return false
+	}
+	return unitFailedPrefix.MatchString(before[max(0, len(before)-128):])
 }
 
 // asciiUpper upper-cases ASCII letters only, so the result has the same

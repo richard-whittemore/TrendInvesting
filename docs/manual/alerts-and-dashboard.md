@@ -1923,10 +1923,18 @@ goes as `bad\[redacted]`, and `bad\\u0007` goes as `bad\\[redacted]`.
 Even a genuine `\u2028` goes as `\[redacted]`. An account can start inside
 an escape, so `\x1DU0000003` goes as `\x1[redacted]`.
 
-The same check applies to systemd invocation IDs, commits, SHA-256 digests
+The same check applies to commits, SHA-256 digests
 and [service values](operator.md#checking-the-switch). For example,
 `ef12345` is masked even inside a digest. If a key contains such a match,
 the phone shows `[redacted]` for the whole key.
+
+One value is exempt from the case-insensitive check: the invocation ID at the
+end of a failed unit's key, `unit-failed:<unit>/` followed by exactly 32
+lower-case hex digits. systemd makes that ID up at random for each run, so it
+holds no account data, but most of them contain a run such as `f717308`
+that reads like an account and would hide the whole key. The unit name is
+still checked, and so is the ID against the accounts the reporter knows and
+against upper-case shapes, so an ID of any other length or case is masked.
 
 The reporter also checks for the account named in the alert and any
 account learned from the journal, ignoring case. A configured dry-run

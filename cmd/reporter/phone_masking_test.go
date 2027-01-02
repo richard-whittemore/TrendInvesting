@@ -391,13 +391,14 @@ func TestMaskedSaleSentPageLocatesOrderReference(t *testing.T) {
 	}
 }
 
-// A failed unit's invocation ID can contain an account shape, just as a
-// paper heartbeat key contains an account (alerts-and-dashboard.md,
-// "Account numbers on the phone").
+// A failed unit's invocation ID is systemd's hex ID, readable on the phone
+// even where its folded reading looks like an account, while an account in
+// the unit's name is masked, just as a paper heartbeat key's account is
+// (alerts-and-dashboard.md, "Account numbers on the phone").
 func TestPhoneKeysForFailedUnitAndPaperHeartbeat(t *testing.T) {
 	at := time.Date(2026, 10, 12, 22, 0, 0, 0, time.UTC)
-	unit := report.UnitFailedAlert("host", "ti-engine@boost.service", "0123abcd4567efab0123abcd4567efab", "stopped", at)
-	unitWithShape := report.UnitFailedAlert("host", "ti-engine@boost.service", "0123456789abcdef0123456789abcdef", "stopped", at)
+	unit := report.UnitFailedAlert("host", "ti-engine@boost.service", "0123456789abcdef0123456789abcdef", "stopped", at)
+	unitWithShape := report.UnitFailedAlert("host", "ti-engine@du0000001.service", "0123abcd4567efab0123abcd4567efab", "stopped", at)
 	heartbeat, lost, err := report.HeartbeatAlert("DU0000001", at, at.Add(48*time.Hour), 2)
 	if err != nil || !lost || !strings.Contains(heartbeat.Key, heartbeat.AccountID) {
 		t.Fatalf("want a paper heartbeat with the account in its key: %+v, %v", heartbeat, err)
