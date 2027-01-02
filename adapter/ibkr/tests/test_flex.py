@@ -1123,6 +1123,13 @@ class ReadOnceTests(ReadOnceHarness):
         self.assertEqual(self.payloads()["900000219"]["equity_before"], 8530.0)
         self.assertEqual(self.status()["in_first_book"], 0)
 
+    def test_an_approval_with_no_new_york_day_is_refused_not_raised(self):
+        # Every step compares with the New York day of the approval, so one
+        # that has none is refused where the chain is read (fail closed, AGENTS.md).
+        self.chain("0001-01-01T01:00:00Z", (("s1", "2027-01-13T21:00:00Z", 8530.0),))
+        self.assertFalse(self.read(FakeFlex(statements=(self.statement(("900000219", "20270114;100000", "100")),))))
+        self.assertIn("no New York day", self.status()["reason"])
+
     def test_a_transfer_after_an_early_close_takes_that_days_snapshot_less_itself(self):
         # 26 November 2027 closes at 1 p.m. New York (adapter/marketdata/nyse_calendar.py): the close snapshot is
         # stamped 13:00 and read after it, so it holds a deposit at 14:00.

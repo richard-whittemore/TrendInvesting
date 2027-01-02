@@ -1056,6 +1056,13 @@ def read_chain(engine_log_path):
     if approved_at is None or approved_at.tzinfo is None:
         raise StatementRefused("the first run's approval in {} (the starting book) has no approved_at time at version "
                                "{}".format(path, " or ".join(map(str, FIRST_RUN_APPROVAL_VERSIONS))))
+    try:
+        approved_at.astimezone(NEW_YORK)
+    except OverflowError:
+        # Every step compares with the approval's New York day, so an
+        # approval without one is refused here, never raised (fail closed, AGENTS.md).
+        raise StatementRefused("the first run's approval in {} (the starting book) has an approved_at time with "
+                               "no New York day".format(path)) from None
     return approved_at, sorted(found)
 
 
