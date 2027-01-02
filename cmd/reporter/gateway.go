@@ -287,6 +287,7 @@ func (target gatewayTarget) step(path string, check gatewayChecker, sample func(
 	// maintenance holds and quiet routing still apply; docs/manual/server.md,
 	// "The Gateway is logged out"; ADR 0019, "Alerting").
 	handedOver := false
+	repage := ev.ibcOut && h.Since != nil && (h.IBKRUnreachable || h.RestartOnly)
 	if ev.ibcOut && h.RestartOnly {
 		h.RestartOnly = false
 		if !h.StartFailing && h.Since != nil {
@@ -349,6 +350,27 @@ func (target gatewayTarget) step(path string, check gatewayChecker, sample func(
 	if startAhead > 0 {
 		t := now
 		h.Since = &t
+	}
+	// An open incident whose saved state refuses the hand restart (a guarded
+	// page: login status unknown, or IBKR's servers unreachable; repage, read
+	// before the hand-over above clears the flag) and that IBC's own logout
+	// evidence now shows logged out is paged again under the same key: each
+	// channel's delivery time goes here, after the clock-step correction above
+	// has read it, so a time ahead of the clock still proves its grace and
+	// delay passed, and before the firing's first save, so every saved state
+	// that has dropped the guarded flag has dropped the delivery times too, and
+	// a failed send, a failed save or a stop repeats the page rather than
+	// missing it. The incident's observed clock and its receipts stay. Its
+	// escalation clock stays too, except for a restart-only incident whose
+	// start loop has ended: the hand-over above moves the start and drops the
+	// escalation clock with it (docs/manual/server.md, "The Gateway is logged
+	// out" and "After a clock step"; ADR 0019, "Alerting").
+	if repage {
+		for k := range sent {
+			if ch, alert, _ := strings.Cut(k, "|"); alert == report.GatewayKey(target.scope(host)) && ch != "observed" && ch != "escalation" && !strings.Contains(ch, ":") {
+				delete(sent, k)
+			}
+		}
 	}
 	// Every write, including the session cursor's, saves the corrected
 	// clocks (docs/manual/server.md, "After a clock step").

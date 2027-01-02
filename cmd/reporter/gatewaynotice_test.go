@@ -333,15 +333,22 @@ func TestGatewayUnreachableRemindersAfterJournalChange(t *testing.T) {
 			g.ibc(c.ibc...)
 			g.adapter(c.adapter...)
 			fire(30)
-			if h, err := loadHostGateway(path); err != nil || h.Since == nil || !h.Since.Equal(start) || h.IBKRUnreachable == c.logout || len(p.alerts) != 1 {
+			// IBC's logout after the guarded page is paged at once, under the
+			// same incident; reminders then count from that page
+			// (server.md, "The Gateway is logged out").
+			pages, reminders := 1, []int{70, 130}
+			if c.logout {
+				pages, reminders = 2, []int{90, 150}
+			}
+			if h, err := loadHostGateway(path); err != nil || h.Since == nil || !h.Since.Equal(start) || h.IBKRUnreachable == c.logout || len(p.alerts) != pages {
 				t.Fatalf("incident changed before reminder: %+v %v", h, err)
 			}
-			for i, minutes := range []int{70, 130} {
+			for i, minutes := range reminders {
 				fire(minutes)
-				if len(p.alerts) != i+2 || p.alerts[i+1].Key != p.alerts[0].Key {
+				if len(p.alerts) != pages+i+1 || p.alerts[pages+i].Key != p.alerts[0].Key {
 					t.Fatalf("want reminder of the same incident at +%dm, got %+v", minutes, p.alerts)
 				}
-				a := p.alerts[i+1]
+				a := p.alerts[pages+i]
 				for channel, msg := range map[string]string{"full message": a.Body, "phone page": pushoverMessage(a)} {
 					if c.logout {
 						if a.Title != "synthetic: IB Gateway is logged out" || !strings.Contains(msg, "sudo systemctl restart ti-gateway") {

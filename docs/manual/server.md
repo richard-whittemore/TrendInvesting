@@ -2494,7 +2494,24 @@ or the start script's `gateway-start: reset wait: interrupted by stop`, the outa
 IBKR's servers treated as unreachable (login status unknown)”, which refuses a
 hand restart: the journals do not establish whether the Gateway is logged in.
 An unreadable adapter journal does not suppress that page; the firing still
-fails. A failing start keeps paging through the
+fails. When IBC's own logout evidence arrives later in an incident already paged
+under a title that refuses a hand restart (login status unknown, or logged in
+but IBKR's servers unreachable), the next firing outside a restart or
+maintenance window pages it again, under the same alert, as “IB Gateway is
+logged out” with its remedy, rather than at the next reminder; reminders then
+count from that page. The usual waits still apply: the ten-minute grace after a
+restart window or a reset night, the quiet routing of a scheduled IBKR window
+(the page goes when the window closes), and Pushover's escalation delay, which
+the re-page does not restart. This happens once per change: a further firing
+with no change sends nothing until the reminder, and a change the other way
+(logged out, then a start that leaves the login status unknown) is not paged
+again but takes the new title at the next reminder. That start line puts
+the incident back in the saved state that refuses a hand restart, so after a
+hand restart's start line a later refused login pages “IB Gateway is logged out” again at once; a
+repeated page is accepted where a missed one is not, and the start program's
+refusal limit bounds the repeats. A failed send, a failed state save or a stop
+at that firing repeats the page at the next firing rather than losing it.
+A failing start keeps paging through the
 unit-failure rule too. The logged-out page dates the outage from when it was
 first observed, and says the logout itself may be newer than that: a refusal that
 arrives inside an outage opened earlier is not dated from the outage's start.
