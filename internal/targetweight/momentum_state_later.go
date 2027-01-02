@@ -17,7 +17,7 @@ import (
 
 // momentumLater remembers the last state built and its standing, the open
 // session's bars, the latest accepted mark per instrument, and, in order,
-// each switch and Flex transfer it stated, for one dry run. Only
+// each switch and Flex transfer it stated, for one run. Only
 // successful builds can support a later refusal (ADR 0030 §§1–2, 4).
 // A resumed builder rebuilds all of it from the log (ADR 0030 §4).
 type momentumLater struct {
@@ -63,7 +63,7 @@ type momentumBuiltMark struct {
 	mark    event.MarkRecordedPayload
 }
 
-// momentumLaterState builds a later state for a dry Momentum run. Every
+// momentumLaterState builds a later state for a dry or approved paper run. Every
 // replacement is empty except the standing after an applied disengaging
 // switch, and the handler's gate must equal a fresh gate with the stated
 // switches and Flex transfers replayed. Refuse any history that would make
@@ -77,9 +77,19 @@ func (h *Handler) momentumLaterState(r StateResult, later *momentumLater) (event
 	if err := event.RefuseAmbiguousPayload(in.Type, in.Payload); err != nil {
 		return empty, err
 	}
-	if later.previous == "" || h.cfg.Mode != event.TradingModeDryRun || h.approved || h.awaiting || m.accepted != (acceptedApproval{}) ||
+	// Only the opening can supply the approval link. The handler must
+	// still hold the same approval on every later input (ADR 0030 §2).
+	id := later.standing.AcceptedApprovalID
+	dry := id == nil && h.cfg.Mode == event.TradingModeDryRun && !h.approved && !h.awaiting && m.accepted == (acceptedApproval{})
+	accepted, ok := m.acceptedApproval()
+	paper := id != nil && h.cfg.Mode == event.TradingModePaper && h.approved && h.awaiting && ok && accepted.id == *id
+	if later.previous == "" || (!dry && !paper) ||
 		r.ApprovalDisposition != "" || r.evidence != nil && len(r.evidence.by) != 0 {
-		return empty, errors.New("later Momentum state requires a dry calendar opening without approval")
+		return empty, errors.New("later Momentum state requires a matching dry calendar or approved paper opening")
+	}
+	// Bars and session closes require the dry opening's calendar (ADR 0030 §2).
+	if paper && (in.Type == event.CompletedBarEventType || in.Type == event.SessionClosedEventType) {
+		return empty, fmt.Errorf("input %s at sequence %d: %w", in.Type, in.Sequence, errUnsupportedOpening)
 	}
 	// Working omits ended orders. Even a synthetic end leaves a release (ADR 0030 §2).
 	if !reflect.DeepEqual(m.orders, event.NewOrderReports()) || m.rebalance != nil || m.carried != nil || m.pending != nil || m.snapshot != nil ||
@@ -115,6 +125,7 @@ func (h *Handler) momentumLaterState(r StateResult, later *momentumLater) (event
 	case !m.quietResult(r, later):
 		return empty, fmt.Errorf("input %s at sequence %d: %w", in.Type, in.Sequence, errUnsupportedOpening)
 	}
+	standing.AcceptedApprovalID = id
 	replacement := boostChanged(later.standing, standing)
 	// Every check passed: keep the applied input and this standing (ADR 0030 §2).
 	if next != nil {

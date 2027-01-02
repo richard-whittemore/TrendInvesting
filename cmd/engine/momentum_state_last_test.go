@@ -90,6 +90,27 @@ type momentumLaterPlan struct {
 	refusal string
 }
 
+func newMomentumLaterPlan(t *testing.T, paper bool) *momentumLaterPlan {
+	t.Helper()
+	var f startFixture
+	if paper {
+		f = firstFixture(t, "momentum", "empty")
+		if f.cfg.Mode != modePaper || f.cfg.Execution.QuantityScale() != event.FractionalQuantityScale {
+			t.Fatal("expected a fractional paper account")
+		}
+	} else {
+		f = dryMomentumOpening(t, false)
+	}
+	c := fsOpen(t, f)
+	p := &momentumLaterPlan{replyPlan: &replyPlan{startFixture: f, comp: c.comp, inputs: c.inputs}}
+	if !paper {
+		at := boostSession(0)
+		p.send(t, "calendar", event.SessionCalendarEventType, event.SessionCalendarSchemaVersion, at,
+			event.SessionCalendarPayload{Source: "fixture", Sessions: []string{at.Format(time.DateOnly), boostSession(1).Format(time.DateOnly)}}, false)
+	}
+	return p
+}
+
 // Exercise the opt-in writer through the decider and the adapter socket.
 // Only the committed log sees the account state (ADR 0030 §1).
 func TestMomentumStateLast(t *testing.T) {
@@ -103,12 +124,8 @@ func TestMomentumStateLast(t *testing.T) {
 				name = "unmarked/" + path + "/" + kind
 			}
 			t.Run(name, func(t *testing.T) {
-				f := dryMomentumOpening(t, false)
-				c := fsOpen(t, f)
-				p := &momentumLaterPlan{replyPlan: &replyPlan{startFixture: f, comp: c.comp, inputs: c.inputs}}
+				p := newMomentumLaterPlan(t, false)
 				at := boostSession(0)
-				p.send(t, "calendar", event.SessionCalendarEventType, event.SessionCalendarSchemaVersion, at,
-					event.SessionCalendarPayload{Source: "fixture", Sessions: []string{at.Format(time.DateOnly), boostSession(1).Format(time.DateOnly)}}, false)
 				switch kind {
 				case "quiet":
 					p.bar(t, false)
@@ -126,75 +143,37 @@ func TestMomentumStateLast(t *testing.T) {
 					dup.ID = "mark:stale"
 					p.request(t, dup, true)
 					p.reason = fmt.Sprintf("targetweight: mark for SPY as of %s does not follow the last, %s", at, at)
-				case "status":
-					p.cancelUnknown(t, at, true)
-					p.reason = "targetweight: execution.order.lifecycle status:unknown names order tw-unknown, which this run never released"
-				case "retire":
-					p.send(t, "retire", event.OrderRetiredEventType, 2, at,
-						event.OrderRetiredPayload{AccountID: p.cfg.AccountID, ClientOrderID: "tw-unknown", InstrumentID: "SPY",
-							Side: event.OrderSideBuy, Quantity: 10000, QuantityScale: 10000, LimitPrice: 100,
-							Reason: event.OrderRetiredSessionOver, Detail: "session over", RetiredBy: event.OrderRetiredByAdapter, RetiredAt: at}, true)
-					p.reason = "targetweight: retirement retire names order tw-unknown in a dry-run, which sends no order and ends each it releases with its own synthetic cancel, so it has nothing to retire: find what fed it before going on"
+				case "status", "retire":
+					p.plainRefusal(t, kind)
 				}
-				next := at.Add(time.Hour)
-				p.send(t, "mark:fresh", event.MarkRecordedEventType, event.MarkRecordedSchemaVersion, next,
-					event.MarkRecordedPayload{InstrumentID: "SPY", Price: 101, Source: event.AdapterIBKR, AsOf: next}, false)
-				for _, socket := range []bool{false, true} {
-					transportName := "direct"
-					if socket {
-						transportName = "socket"
-					}
-					t.Run(transportName, func(t *testing.T) { p.continueLater(t, path == "resume_redeliver", socket) })
-				}
+				p.exerciseLater(t, path == "resume_redeliver")
 			})
 		}
 	}
 	// A disengaging switch and a Flex transfer on disk precede the mark.
 	// A second disengage follows it; the resumed run finds the delivery
 	// marker and redelivers the mark (ADR 0030 §§2, 4, ADR 0027 §4).
-	for _, path := range []string{"", "second_disengage/", "resume_marker/"} {
-		t.Run("prelude/"+path+"dry", func(t *testing.T) {
-			f := dryMomentumOpening(t, false)
-			c := fsOpen(t, f)
-			p := &momentumLaterPlan{replyPlan: &replyPlan{startFixture: f, comp: c.comp, inputs: c.inputs}}
-			at := boostSession(0)
-			p.send(t, "calendar", event.SessionCalendarEventType, event.SessionCalendarSchemaVersion, at,
-				event.SessionCalendarPayload{Source: "fixture", Sessions: []string{at.Format(time.DateOnly), boostSession(1).Format(time.DateOnly)}}, false)
-			p.bar(t, false)
-			p.closeSession(t)
-			p.clearance = laterSwitch(t, p.cfg.AccountID, 0)
-			p.mark(t, true)
-			if path == "second_disengage/" {
-				p.second = laterSwitch(t, p.cfg.AccountID, 1)
-				p.inputs = append(p.inputs, p.second.Envelope(uint64(len(p.inputs)+1), p.comp.strategyVersion, p.comp.configurationHash))
-			}
-			next := at.Add(time.Hour)
-			p.send(t, "mark:fresh", event.MarkRecordedEventType, event.MarkRecordedSchemaVersion, next,
-				event.MarkRecordedPayload{InstrumentID: "SPY", Price: 101, Source: event.AdapterIBKR, AsOf: next}, false)
-			if p.second.ID != "" {
-				// The waiting wire request still carries the next unshifted sequence.
-				q := &p.requests[len(p.requests)-1]
-				q.sent.Sequence--
-				q.raw = append(startJSON(t, q.sent), '\n')
-			}
-			for _, socket := range []bool{false, true} {
-				transportName := "direct"
-				if socket {
-					transportName = "socket"
+	for _, mode := range []string{"dry", "approved"} {
+		for _, path := range []string{"", "second_disengage/", "resume_marker/"} {
+			t.Run("prelude/"+path+mode, func(t *testing.T) {
+				p := newMomentumLaterPlan(t, mode == "approved")
+				if mode == "dry" {
+					p.bar(t, false)
+					p.closeSession(t)
 				}
-				t.Run(transportName, func(t *testing.T) { p.continueLater(t, path == "resume_marker/", socket) })
-			}
-		})
+				p.clearance = laterSwitch(t, p.cfg.AccountID, 0)
+				p.mark(t, true)
+				if path == "second_disengage/" {
+					p.second = laterSwitch(t, p.cfg.AccountID, 1)
+				}
+				p.exerciseLater(t, path == "resume_marker/")
+			})
+		}
 	}
 	// A later state cannot state an engaged switch, so its state is refused
 	// and the recorder stops before commit (ADR 0030 §§2–3, ADR 0019).
 	t.Run("prelude/engaging/dry/direct", func(t *testing.T) {
-		f := dryMomentumOpening(t, false)
-		c := fsOpen(t, f)
-		p := &momentumLaterPlan{replyPlan: &replyPlan{startFixture: f, comp: c.comp, inputs: c.inputs}}
-		at := boostSession(0)
-		p.send(t, "calendar", event.SessionCalendarEventType, event.SessionCalendarSchemaVersion, at,
-			event.SessionCalendarPayload{Source: "fixture", Sessions: []string{at.Format(time.DateOnly), boostSession(1).Format(time.DateOnly)}}, false)
+		p := newMomentumLaterPlan(t, false)
 		p.bar(t, false)
 		p.closeSession(t)
 		var err error
@@ -232,6 +211,62 @@ func TestMomentumStateLast(t *testing.T) {
 	})
 }
 
+// A paper refusal keeps its exact reply and gives no order credit, even
+// when the adapter asks again after resume (ADR 0030 §§2–4).
+func TestMomentumPlainState(t *testing.T) {
+	for _, kind := range []string{"status", "retire", "retire/foreign_account", "retire/wrong_scale"} {
+		t.Run(kind+"/paper", func(t *testing.T) {
+			p := newMomentumLaterPlan(t, true)
+			p.plainRefusal(t, kind)
+			p.exerciseLater(t, true)
+		})
+	}
+}
+
+func (p *momentumLaterPlan) plainRefusal(t *testing.T, kind string) {
+	t.Helper()
+	at := boostSession(0)
+	if kind == "status" {
+		p.cancelUnknown(t, at, true)
+		p.reason = "targetweight: execution.order.lifecycle status:unknown names order tw-unknown, which this run never released"
+		return
+	}
+	retire := event.OrderRetiredPayload{AccountID: p.cfg.AccountID, ClientOrderID: "tw-unknown", InstrumentID: "SPY",
+		Side: event.OrderSideBuy, Quantity: 10000, QuantityScale: 10000, LimitPrice: 100,
+		Reason: event.OrderRetiredSessionOver, Detail: "session over", RetiredBy: event.OrderRetiredByAdapter, RetiredAt: at}
+	switch {
+	case p.cfg.Mode == modeDryRun:
+		p.reason = "targetweight: retirement retire names order tw-unknown in a dry-run, which sends no order and ends each it releases with its own synthetic cancel, so it has nothing to retire: find what fed it before going on"
+	case kind == "retire/foreign_account":
+		retire.AccountID = "other"
+		p.reason = fmt.Sprintf("targetweight: execution.order.retired retire is for account %q; this run decides %q", retire.AccountID, p.cfg.AccountID)
+	case kind == "retire/wrong_scale":
+		retire.Quantity, retire.QuantityScale = 1, 0
+		p.reason = "targetweight: report quantity scale 0 does not match account scale 10000"
+	default:
+		p.reason = "targetweight: execution.order.retired retire names order tw-unknown, which this run never released"
+	}
+	p.send(t, "retire", event.OrderRetiredEventType, retire.SchemaVersion(), at, retire, true)
+}
+
+func (p *momentumLaterPlan) exerciseLater(t *testing.T, repeat bool) {
+	t.Helper()
+	if p.second.ID != "" {
+		p.inputs = append(p.inputs, p.second.Envelope(uint64(len(p.inputs)+1), p.comp.strategyVersion, p.comp.configurationHash))
+	}
+	next := boostSession(0).Add(time.Hour)
+	p.send(t, "mark:fresh", event.MarkRecordedEventType, event.MarkRecordedSchemaVersion, next,
+		event.MarkRecordedPayload{InstrumentID: "SPY", Price: 101, Source: event.AdapterIBKR, AsOf: next}, false)
+	if p.second.ID != "" {
+		// The waiting wire request still carries the next unshifted sequence.
+		q := &p.requests[len(p.requests)-1]
+		q.sent.Sequence--
+		q.raw = append(startJSON(t, q.sent), '\n')
+	}
+	t.Run("direct", func(t *testing.T) { p.continueLater(t, repeat, false) })
+	t.Run("socket", func(t *testing.T) { p.continueLater(t, repeat, true) })
+}
+
 func (p *momentumLaterPlan) continueLater(t *testing.T, repeat, socket bool) {
 	target := p.requests[len(p.requests)-2]
 	var prefix, first, whole, marker []byte
@@ -252,6 +287,7 @@ func (p *momentumLaterPlan) continueLater(t *testing.T, repeat, socket bool) {
 			}
 		}
 		if resume {
+			o.approvalPath = ""
 			o.resumePath = filepath.Join(filepath.Dir(o.logPath), "crash.log")
 			startCheck(t, os.WriteFile(o.resumePath, prefix, 0o600))
 		}
@@ -305,6 +341,7 @@ func (p *momentumLaterPlan) checkLaterStates(t *testing.T, raw []byte) {
 	t.Helper()
 	entries := readStart(t, raw, false, false).Entries
 	var previous string
+	var approvalID *string
 	for i, in := range p.inputs {
 		if len(entries) == 0 || entries[0].Kind != journal.KindInput || !reflect.DeepEqual(entries[0].Envelope, in) {
 			t.Fatalf("wrong input at %d: want %s", i+1, in.ID)
@@ -313,6 +350,15 @@ func (p *momentumLaterPlan) checkLaterStates(t *testing.T, raw []byte) {
 		if i == 0 {
 			continue
 		}
+		if i == 1 && p.cfg.Mode == modePaper {
+			if in.Type != event.OperatorRunApprovedEventType || len(entries) == 0 || entries[0].Kind != journal.KindDecision ||
+				entries[0].Envelope.Type != event.RunApprovalAcceptedEventType || entries[0].Envelope.ID != "run-approval-accepted:"+in.ID ||
+				entries[0].Envelope.CausationID != in.ID {
+				t.Fatal("missing approval acceptance before opening state")
+			}
+			approvalID = &in.ID
+			entries = entries[1:]
+		}
 		// A plain refusal's mark comes first, then the state (ADR 0030 §3).
 		var refusal *string
 		if event.RecordsRefusal(in.Type) {
@@ -320,7 +366,12 @@ func (p *momentumLaterPlan) checkLaterStates(t *testing.T, raw []byte) {
 				entries[0].Envelope.Type != event.InputRefusedEventType || entries[0].Envelope.CausationID != in.ID {
 				t.Fatalf("%s: missing refusal mark", in.ID)
 			}
-			refusal = &entries[0].Envelope.ID
+			mark := entries[0].Envelope
+			reason, err := event.RefusalMarkReason(in, mark)
+			if err != nil || mark.Source != "target-weight" || mark.SchemaVersion != event.InputRefusedSchemaVersion || reason != p.reason {
+				t.Fatalf("%s: wrong refusal mark from %q at version %d: %q, %v", in.ID, mark.Source, mark.SchemaVersion, reason, err)
+			}
+			refusal = &mark.ID
 			entries = entries[1:]
 		}
 		if len(entries) == 0 || entries[0].Kind != journal.KindDecision {
@@ -334,8 +385,13 @@ func (p *momentumLaterPlan) checkLaterStates(t *testing.T, raw []byte) {
 			t.Fatal("missing final state")
 		}
 		if i == 1 {
-			if got.Start == nil || got.Start.ApprovalDisposition != "dry" || got.PreviousStateID != nil {
-				t.Fatal("expected dry opening")
+			start := event.StateStart{ConfigurationInputID: p.inputs[0].ID, ApprovalDisposition: "dry"}
+			if approvalID != nil {
+				start.ApprovalDisposition, start.AcceptedApprovalID = "accepted", approvalID
+			}
+			if !reflect.DeepEqual(got.Start, &start) || got.PreviousStateID != nil ||
+				len(got.Standing) != 1 || !reflect.DeepEqual(got.Standing[0].AcceptedApprovalID, approvalID) {
+				t.Fatal("wrong opening or approval link")
 			}
 		} else {
 			want := p.initialState(in)
@@ -345,6 +401,7 @@ func (p *momentumLaterPlan) checkLaterStates(t *testing.T, raw []byte) {
 			// ID; any other later input leaves it unchanged (ADR 0030 §2).
 			if in.Type == event.KillSwitchEventType {
 				want.Standing[0].KillSwitchInputID = &in.ID
+				want.Standing[0].AcceptedApprovalID = approvalID
 			} else {
 				want.Standing = []event.StateStanding{}
 			}

@@ -49,13 +49,18 @@ func MomentumState(h *Handler) func(StateResult) (event.AccountStatePayload, err
 			}
 		}
 		momentumStateBook(in, approval, &p)
-		// Only the completed dry calendar can seed later states (ADR 0030 §§1–2).
-		if r.ApprovalDisposition == "dry" {
+		// Remember only a completed dry calendar or verified paper opening.
+		// The writer sets the opening's approval link after we return (ADR 0030 §§1–2).
+		paper := r.ApprovalDisposition == "accepted" && h.cfg.Mode == event.TradingModePaper
+		if r.ApprovalDisposition == "dry" || paper {
 			later = momentumLater{
 				previous: "account-state:2",
 				standing: p.Standing[0],
 				bars:     make(map[string]event.CompletedBarAdjustedPayload),
 				marks:    make(map[string]momentumBuiltMark),
+			}
+			if paper {
+				later.standing.AcceptedApprovalID = new(in.ID)
 			}
 		}
 		return p, nil

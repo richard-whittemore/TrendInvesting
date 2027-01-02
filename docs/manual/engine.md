@@ -1291,10 +1291,12 @@ at 3 returns the same reply. The next fresh request starts at 6. Replay
 rebuilds the state links and standing from the flushed log. Redelivery
 applies none of the three inputs again. Interleaved Boost accounts and a
 synthetic Momentum control each produce the same log as when run alone.
-A dry Momentum run with the same two records queued on disk behaves the
-same way: its mark sent at 5 gets a reply at 7, and the switch replaces
-`standing` with its input ID. A second switch set to off, queued after
-the mark, replaces it again. After a crash, the delivery marker keeps the
+With those records queued on disk, the approved paper Momentum test
+also shifts the mark from 3 to 5. The dry Momentum test shifts it from
+5 to 7. In both, the switch replaces `standing` with its input ID.
+A second switch set to off, queued after the mark, replaces it again.
+Both replacements keep the paper approval ID, including when the second
+switch arrives after resume. After a crash, the delivery marker keeps the
 switch from being delivered again, and each fresh or resumed run applies
 and states each input once.
 An engaging switch queued the same way stops the recorder before commit,
@@ -1592,10 +1594,13 @@ across runs must name the earlier group (ADR 0030 §§2, 4). The previous log's 
 final hash alone cannot identify the group that supplied each fact.
 Only the configuration remains.
 
-Only a successful dry calendar opening lets the Momentum test writer
-record later states. The run must stay in dry-run mode with no evidence
-of an accepted approval, including after resume. A bar, a quiet session
-close or a price mark gets one state linked to the last state built.
+The Momentum test writer links later states after a successful dry
+calendar opening or an accepted paper approval. A dry run must stay dry
+with no approval evidence. A paper run must stay on paper with the
+handler armed and approved and its acceptance record naming the opening
+approval. The builder checks this on every input, including after resume.
+Both runs link each price mark to the last state built. Only the dry
+calendar opening supports bars and quiet session closes.
 A quiet close is a non-decision session with no pending or missed
 decision and no emissions. The close must name exactly the instruments
 whose bars the writer recorded for the open session. Every bar must
@@ -1616,9 +1621,13 @@ group contains just the input and its state, with no refusal mark.
 The next state links to it. Asking again for that input after resume
 returns the same refusal without another group (ADR 0030 §§1–4).
 
-With that same empty history, a refused order status or a refused
-dry-run retirement keeps its version 1 refusal mark immediately before
-its state. The state's report is `refused`, names that mark and credits
+With no order history, a refused order status or retirement keeps its
+version 1 refusal mark immediately before its state. On paper, a status
+or retirement naming an unknown order at the account's scale says the run
+never released it. A retirement for another account fails the account
+check first. On the right account, a whole-share retirement for a
+fractional account fails the scale check before the order lookup.
+The state's report is `refused`, names that mark and credits
 nothing: no order, execution or original input. A refused order status
 names every earlier release (there are none) and a retirement names
 none. After checking the history and gate, the builder requires a handler
@@ -1648,10 +1657,11 @@ source `operator`, the ID the tool gives its type, account and time, and
 event and recorded times both the payload's `as_of`, exactly the payload
 bytes the tool writes for it (the inbox refuses any other), and no
 causation or correlation ID. Any other switch
-stops the build, whatever the handler did with it. A switch set to off is stated:
-its state's standing replacement is the fresh gate's standing naming the
-switch's input ID, and later states replace the standing again only when
-that ID changes. A stale switch (one stating an earlier time than the
+stops the build, whatever the handler did with it. A switch set to off
+replaces standing with the fresh gate's standing, the switch's input ID
+and the opening's `accepted_approval_id` (null for a dry calendar).
+Later states replace standing again only when the switch ID changes.
+A stale switch (one stating an earlier time than the
 last applied) or a switch for another account keeps the handler's
 unmarked error. The builder requires that error to be the one the
 replayed gate gives for the same input, and to store its text, so the
