@@ -318,9 +318,9 @@ func momentumHeldDryRunLog(t *testing.T) string {
 // sell alone. February is decided risk-on: its full weights put AAA below
 // its weight and leave CCC inside the rebalance band, so it plans one buy,
 // of AAA, and no sell, and the rule leaves it to the budget (ADR 0026,
-// amendment of 2026-12-25;
-// docs/manual/momentum.md). A dry run sends nothing, so nothing fills and the
-// book stays as it opened. Prices and holdings are invented.
+// amendment of 2026-12-25; docs/manual/momentum.md). A dry run sends
+// nothing, so nothing fills and the book stays as it opened. Prices and
+// holdings are invented.
 func momentumCashAccountDryRunLog(t *testing.T) string {
 	t.Helper()
 	dir := t.TempDir()
