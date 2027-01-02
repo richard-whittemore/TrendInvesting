@@ -13,8 +13,10 @@ import (
 
 // StateHandler supplies the run's real Apply, approval guard and decision
 // identity (ADRs 0026, 0027 and 0030 §1). Every decorator must forward
-// arming and pass the writer's Apply context through unchanged. Losing
-// its evidence makes the builder refuse an accepted opening.
+// arming and apply each input exactly once, only to the bound handler,
+// with the writer's context unchanged. Losing its evidence makes the
+// builder refuse an accepted opening. The writer cannot detect an extra
+// call to another handler under a separate context.
 type StateHandler interface {
 	replay.Handler
 	AwaitApproval()

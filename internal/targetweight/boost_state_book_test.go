@@ -822,8 +822,18 @@ func testBookRefused(t *testing.T) {
 		_, r := startBook(t, true)
 		r.commitBook(t, bookSnapshot(t, r.Handler, "s1:account.snapshot", 3, bookAt, 8530))
 		r.commitBook(t, wrongTypeMate(t, r.Handler, 4))
-		x, _ := refusedSnapshot(t, r.Handler, "account", 5)
+		before, ok := r.gate.BookSnapshot()
+		if !ok || before.AnchorID != "s1:account.snapshot" {
+			t.Fatalf("expected the first snapshot in the gate, got %+v", before)
+		}
+		x, reason := refusedSnapshot(t, r.Handler, "account", 5)
 		r.failBook(t, x, "pairs with")
+		if r.cause == nil || !strings.Contains(r.cause.Error(), reason) {
+			t.Fatalf("want handler refusal containing %q, got %v", reason, r.cause)
+		}
+		if after, ok := r.gate.BookSnapshot(); !ok || !reflect.DeepEqual(after, before) {
+			t.Fatalf("refused snapshot changed the gate's book from %+v to %+v", before, after)
+		}
 	})
 }
 

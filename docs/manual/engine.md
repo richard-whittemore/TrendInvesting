@@ -1102,10 +1102,10 @@ in which the handler names itself when it moves from unapproved to
 approved with no error during that call. The note ends when the writer's
 call returns, so a saved result or context cannot authorize an opening
 later. Nothing outside the engine's own package can write the note,
-and it adds nothing to the log. The opening builder states the books
-only if the note names exactly one handler, the one it is bound to.
-Otherwise it stops before commit with "this Boost handler did not accept
-this approval in this Apply". Tests check a wrapper that sends the
+and it adds nothing to the log. For an accepted approval, the opening
+builder requires the note to show exactly one acceptance by the bound
+handler alone. Otherwise it stops before commit with "this Boost handler
+did not accept this approval in this Apply". Tests check a wrapper that sends the
 approval to another handler, drops or reuses an earlier call's context,
 lets two handlers accept in either order, or returns acceptance without
 calling the handler, a handler approved earlier that accepts another
@@ -1115,13 +1115,17 @@ returns the same records and errors with or without the note. A replay
 makes a fresh note for each call, so a committed opening still resumes
 byte for byte.
 
-Every wrapper must pass the writer's context through unchanged
+Every wrapper must apply each input exactly once, only to the bound
+handler, with the writer's context unchanged
 (`internal/targetweight/account_state.go`, `StateHandler`). The note
-cannot detect calls made under a separate context. In
-`TestBoostOpeningAcceptedInThisApply`, a wrapper sends one approval to
-another handler under its own context and the recorded approval to the
-bound handler under the writer's context. Both accept. Only the bound
-handler appears in the note, so the writer commits its book.
+cannot detect an extra call under a separate context. In
+`TestBoostOpeningAcceptedInThisApply/residual/delegating_decorator`,
+a wrapper sends one approval to another handler under its own context
+and the recorded approval to the bound handler under the writer's
+context. Both accept. Only the bound handler appears in the note, so
+the writer commits its book. This limit on verifying the handler's
+verdict (ADR 0030 §1) remains open and must be resolved before the
+first state reader.
 
 A refused approval leaves both comparisons empty.
 
@@ -1411,11 +1415,13 @@ checks the raw JSON without decoding it as a versioned snapshot. It
 remembers the refusal as the latest snapshot. Restart looks up that
 snapshot's paired ID, checks the input type and tests whether the
 reconciliation's cash is readable, regardless of whether Boost accepted
-the snapshot. If the first snapshot after approval is refused and still
-unpaired at restart, `operator approve -log` requires a new
-[starting book](restart.md#starting-a-fresh-run). The gate's book and the
-last accepted snapshot stay in force, and a later accepted snapshot is
-stated as above. An input of another type under the latest snapshot's
+the snapshot. A refused first snapshot after approval requires a new
+[starting book](restart.md#starting-a-fresh-run) with `operator approve -log`
+if it is still the latest snapshot and remains unpaired at restart.
+A later snapshot with readable paired cash supersedes it for this check.
+The refusal leaves the gate's book and the last accepted snapshot in
+force. The writer states a later accepted snapshot as above.
+An input of another type under the latest snapshot's
 paired `account.reconciliation` ID stops the recorder before commit.
 This memory lives only in the run. Replay and resume rebuild it from the
 committed inputs, and a resumed run commits the next snapshot byte for

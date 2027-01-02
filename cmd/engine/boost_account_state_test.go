@@ -50,9 +50,11 @@ func testDryBoostState(t *testing.T) {
 	f.replayBoostOpening(t, false, "")
 }
 
-// A refused first snapshot replaces no book (ADR 0030 §2). Its missing
-// pair still requires a stated book for the next approval (docs/manual/restart.md,
-// "A previous close whose total cash was not recorded").
+// The Boost writer replaces no book on a refused first snapshot
+// (docs/manual/engine.md, "The book section"). If it is still the latest
+// snapshot and remains unpaired at restart, the next approval requires a
+// stated book (docs/manual/restart.md, "A previous close whose total cash
+// was not recorded").
 func TestBoostRefusedFirstSnapshotRestart(t *testing.T) {
 	s := newOpeningStream(t, firstFixture(t, "boost", "empty"), false)
 	for _, in := range s.inputs {
